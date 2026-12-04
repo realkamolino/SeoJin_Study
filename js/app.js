@@ -39,7 +39,8 @@
 
     // Mode-specific sub-states
     mode1Preset: 'diurnal',         // 'diurnal' | 'both' | 'annual_stars' | 'annual_sun' | 'custom'
-    mode1Sky: 'earth_polaris',      // 'earth_polaris' | 'earth_south' | 'earth_sun' | 'earth_moon' | 'earth_sky'
+    mode1Sky: 'earth_polaris',      // 'earth_polaris' | 'earth_east' | 'earth_south' | 'earth_west' | 'earth_sun' | 'earth_moon' | 'earth_sky'
+    mode1Split: true,               // true = 2-panel split (Sky + Space), false = full-screen wide sky view
     mode2View: 'earth_polaris',     // any surface or space preset
     obsPresetId: 'seoul',
     mode3EccEnhanced: true,
@@ -186,7 +187,7 @@
   // === Layout Helpers ===
   function isTwoPanelMission() {
     return (
-      app.mission === 'diurnal_annual' ||
+      (app.mission === 'diurnal_annual' && app.mode1Split) ||
       app.mission === 'moon_phases' ||
       app.mission === 'polaris_east_west' ||
       app.mission === 'eclipses'
@@ -341,10 +342,16 @@
         <div class="sub-sep"></div>
         <div class="sub-group">
           <button class="sub-btn ${app.mode1Sky === 'earth_polaris' ? 'active' : ''}" data-act="m1_sky" data-val="earth_polaris">🧭 북극성</button>
-          <button class="sub-btn ${app.mode1Sky === 'earth_south' ? 'active' : ''}" data-act="m1_sky" data-val="earth_south">남쪽하늘</button>
+          <button class="sub-btn ${app.mode1Sky === 'earth_east' ? 'active' : ''}" data-act="m1_sky" data-val="earth_east" title="동쪽 지평선 일출 관측">동 ↗</button>
+          <button class="sub-btn ${app.mode1Sky === 'earth_south' ? 'active' : ''}" data-act="m1_sky" data-val="earth_south" title="남쪽 하늘 (동→남→서 태양 이동)">남쪽(동→서)</button>
+          <button class="sub-btn ${app.mode1Sky === 'earth_west' ? 'active' : ''}" data-act="m1_sky" data-val="earth_west" title="서쪽 지평선 일몰 관측">서 ↘</button>
           <button class="sub-btn ${app.mode1Sky === 'earth_sun' ? 'active' : ''}" data-act="m1_sky" data-val="earth_sun">☀️ 태양추적</button>
           <button class="sub-btn ${app.mode1Sky === 'earth_moon' ? 'active' : ''}" data-act="m1_sky" data-val="earth_moon">🌙 달추적</button>
-          <button class="sub-btn ${app.mode1Sky === 'earth_sky' ? 'active' : ''}" data-act="m1_sky" data-val="earth_sky">🌌 전천</button>
+          <button class="sub-btn ${app.mode1Sky === 'earth_sky' ? 'active' : ''}" data-act="m1_sky" data-val="earth_sky" title="동(일출)→남(남중)→서(일몰) 초광각 전체 하늘">🌌 동→서 광각</button>
+        </div>
+        <div class="sub-sep"></div>
+        <div class="sub-group">
+          <button class="sub-btn ${app.mode1Split ? 'active' : ''}" data-act="toggle_m1_split" title="좌·우 화면분할 켜기/끄기 (끄면 지구 하늘을 넓은 전체화면으로 봅니다)">${app.mode1Split ? '◫ 화면분할 ON' : '⬜ 전체화면'}</button>
         </div>
       `;
     } else if (app.mission === 'viewpoint_dir') {
@@ -550,6 +557,14 @@
       if (p) showToast(`시점 무빙: ${p.nameKo}`);
       buildSubToolbar();
       updateInsight();
+    } else if (act === 'toggle_m1_split') {
+      app.mode1Split = !app.mode1Split;
+      activeVpIdx = 0;
+      showToast(app.mode1Split
+        ? '◫ 화면분할 ON: 좌(지구 하늘) · 우(우주 3D) 동시 비교'
+        : '⬜ 전체화면: 화면분할 해제 · 동→남→서 하늘을 넓게 봅니다');
+      buildSubToolbar();
+      layoutOverlayChrome();
     } else if (act === 'shuttle_polaris') {
       const next = app.mode2View === 'polaris_earth' ? 'earth_polaris' : 'polaris_earth';
       app.mode2View = next;
@@ -884,8 +899,11 @@
     });
   });
 
-  // === Silky Spring-Damped Pointer Drag & Wheel Zoom ===
+  // === Silky Spring-Damped Pointer Drag, Pinch & Wheel Zoom ===
   let dragState = null;
+  let activeVpIdx = 0;
+  const activePointers = new Map();
+  let pinchState = null;
 
   function hitTestViewport(clientX, clientY) {
     const vps = getViewports();
@@ -896,53 +914,103 @@
     return 0;
   }
 
+  function applyZoomFactor(vpIdx, factor) {
+    if (app.mission === 'moon_phases' && vpIdx === 1 && app.mode4RightView === '2d_panel') return;
+    const cam = app.cameras[vpIdx];
+    if (!cam) return;
+    const bounds = CamSys.getZoomBounds(cam.presetId);
+    cam.targetZoom = Math.max(bounds.min, Math.min(bounds.max, cam.targetZoom * factor));
+  }
+
   webglCanvas.addEventListener('pointerdown', (e) => {
     const vpIdx = hitTestViewport(e.clientX, e.clientY);
+    activeVpIdx = vpIdx;
     if (app.mission === 'moon_phases' && vpIdx === 1 && app.mode4RightView === '2d_panel') return;
 
-    const cam = app.cameras[vpIdx];
-    dragState = {
-      vpIdx,
-      startX: e.clientX,
-      startY: e.clientY,
-      startYaw: cam.targetYaw,
-      startPitch: cam.targetPitch,
-    };
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     webglCanvas.setPointerCapture(e.pointerId);
-  });
 
-  webglCanvas.addEventListener('pointermove', (e) => {
-    if (!dragState) return;
-    const dx = e.clientX - dragState.startX;
-    const dy = e.clientY - dragState.startY;
-    const cam = app.cameras[dragState.vpIdx];
-    const preset = CamSys.PRESETS[cam.presetId];
-    const sens = preset && preset.isSurface ? 0.0044 : 0.0056;
-    cam.targetYaw = dragState.startYaw + dx * sens;
-    cam.targetPitch = Math.max(-1.35, Math.min(1.35, dragState.startPitch + dy * sens));
-  });
-
-  webglCanvas.addEventListener('pointerup', (e) => {
-    if (dragState) {
-      try { webglCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      const pVp = hitTestViewport(midX, midY);
+      activeVpIdx = pVp;
+      pinchState = {
+        vpIdx: pVp,
+        lastDist: Math.max(1, dist),
+      };
       dragState = null;
+      return;
+    }
+
+    if (activePointers.size === 1) {
+      dragState = {
+        vpIdx,
+        pointerId: e.pointerId,
+        lastX: e.clientX,
+        lastY: e.clientY,
+      };
     }
   });
 
+  webglCanvas.addEventListener('pointermove', (e) => {
+    if (activePointers.has(e.pointerId)) {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (pinchState && activePointers.size >= 2) {
+      const pts = Array.from(activePointers.values());
+      const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const ratio = dist / pinchState.lastDist;
+      pinchState.lastDist = dist;
+      applyZoomFactor(pinchState.vpIdx, ratio);
+      return;
+    }
+
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const dx = e.clientX - dragState.lastX;
+    const dy = e.clientY - dragState.lastY;
+    dragState.lastX = e.clientX;
+    dragState.lastY = e.clientY;
+
+    const cam = app.cameras[dragState.vpIdx];
+    const preset = CamSys.PRESETS[cam.presetId];
+    const sens = preset && preset.isSurface
+      ? 0.0044 / Math.max(0.65, cam.zoom)
+      : 0.0056;
+    cam.targetYaw += dx * sens;
+    cam.targetPitch = Math.max(-1.35, Math.min(1.35, cam.targetPitch + dy * sens));
+  });
+
+  function endPointer(e) {
+    activePointers.delete(e.pointerId);
+    try { webglCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (activePointers.size < 2) pinchState = null;
+    if (dragState && dragState.pointerId === e.pointerId) {
+      dragState = null;
+    }
+  }
+
+  webglCanvas.addEventListener('pointerup', endPointer);
+  webglCanvas.addEventListener('pointercancel', endPointer);
+
   webglCanvas.addEventListener('dblclick', (e) => {
     const vpIdx = hitTestViewport(e.clientX, e.clientY);
+    activeVpIdx = vpIdx;
     app.cameras[vpIdx].resetView();
   });
 
   webglCanvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     const vpIdx = hitTestViewport(e.clientX, e.clientY);
-    if (app.mission === 'moon_phases' && vpIdx === 1 && app.mode4RightView === '2d_panel') return;
-    const cam = app.cameras[vpIdx];
-    const factor = e.deltaY > 0 ? 0.9 : 1.12;
-    const isTelescope = cam.presetId === 'earth_moon' || cam.presetId === 'eclipse_solar_sky' || cam.presetId === 'eclipse_lunar_sky';
-    const maxZoom = isTelescope ? 4.5 : 3.0;
-    cam.targetZoom = Math.max(0.45, Math.min(maxZoom, cam.targetZoom * factor));
+    activeVpIdx = vpIdx;
+    const rawDy = e.deltaMode === 1 ? e.deltaY * 33 : (e.deltaMode === 2 ? e.deltaY * 300 : e.deltaY);
+    const scaledDy = rawDy * (e.ctrlKey ? 2.5 : 1.0);
+    const clampedDy = Math.max(-200, Math.min(200, scaledDy));
+    const factor = Math.pow(1.00175, -clampedDy);
+    applyZoomFactor(vpIdx, factor);
   }, { passive: false });
 
   window.addEventListener('keydown', (e) => {
@@ -950,6 +1018,14 @@
     if (e.code === 'Space') {
       e.preventDefault();
       setPlaying(!app.playing);
+    } else if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      const vpIdx = isTwoPanelMission() ? Math.min(activeVpIdx, 1) : 0;
+      applyZoomFactor(vpIdx, 1.25);
+    } else if (e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      const vpIdx = isTwoPanelMission() ? Math.min(activeVpIdx, 1) : 0;
+      applyZoomFactor(vpIdx, 0.8);
     } else if (e.key === 'h' || e.key === 'H') {
       btnToggleUI.click();
     } else if (e.key === 'r' || e.key === 'R') {
@@ -1147,7 +1223,9 @@
         highlightEllipse: false,
       };
       Renderer.renderSceneViewport(vps[0], pose0, state, starData, optL, null, nowMs);
-      Renderer.renderSceneViewport(vps[1], pose1, state, starData, optR, pose0, nowMs);
+      if (app.mode1Split && vps[1] && pose1) {
+        Renderer.renderSceneViewport(vps[1], pose1, state, starData, optR, pose0, nowMs);
+      }
     } else if (app.mission === 'viewpoint_dir') {
       const preset = CamSys.PRESETS[app.mode2View];
       let banner = preset ? `관측 시점: ${preset.nameKo}  |  ${preset.dirBadge}` : '';

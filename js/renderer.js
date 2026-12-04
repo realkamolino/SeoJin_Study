@@ -14,7 +14,8 @@ window.CelestialRenderer = (function () {
   const A = window.Astronomy;
   const Catalog = window.CelestialCatalog;
 
-  const SKY_RADIUS = 920;
+  const SKY_RADIUS = 3200;
+  const SKY_SCALE = SKY_RADIUS / 920;
   const DOME_RADIUS = 30;
   const MOON_SURFACE_DIST = 46;
   const SUN_SURFACE_DIST = 118;
@@ -526,7 +527,7 @@ window.CelestialRenderer = (function () {
     webglRenderer.setClearColor(0x030714, 1);
 
     scene = new THREE.Scene();
-    camera = new THREE.PerspectiveCamera(64, 1, 0.15, 3500);
+    camera = new THREE.PerspectiveCamera(64, 1, 0.15, 10000);
 
     sunLight = new THREE.PointLight(0xfff6e2, 2.7, 0, 0);
     sunLight.position.set(0, 0, 0);
@@ -1138,11 +1139,11 @@ window.CelestialRenderer = (function () {
       depthWrite: false,
     }));
     polarisSprite.position.copy(polarisPos);
-    polarisSprite.scale.set(74, 74, 1);
+    polarisSprite.scale.set(74 * SKY_SCALE, 74 * SKY_SCALE, 1);
     celestialGroup.add(polarisSprite);
 
     polarisCore = new THREE.Mesh(
-      new THREE.SphereGeometry(5.5, 16, 16),
+      new THREE.SphereGeometry(5.5 * SKY_SCALE, 16, 16),
       new THREE.MeshBasicMaterial({ color: 0xe6fbff })
     );
     polarisCore.position.copy(polarisPos);
@@ -1150,7 +1151,7 @@ window.CelestialRenderer = (function () {
 
     // South Celestial Pole marker
     scpMarker = new THREE.Mesh(
-      new THREE.SphereGeometry(4.2, 12, 12),
+      new THREE.SphereGeometry(4.2 * SKY_SCALE, 12, 12),
       new THREE.MeshBasicMaterial({ color: 0xc4b5fd })
     );
     scpMarker.position.set(-A.E_Z[0], -A.E_Z[1], -A.E_Z[2]).multiplyScalar(SKY_RADIUS * 0.98);
@@ -1191,7 +1192,7 @@ window.CelestialRenderer = (function () {
         const mat = s.mag < 1.0 ? starSpriteMats.bright : (c.group === 'zodiac' ? starSpriteMats.zodiac : starSpriteMats.normal);
         const sp = new THREE.Sprite(mat);
         sp.position.copy(vecs[si]);
-        const sc = clamp((4.8 - s.mag) * 7.2, 13, 36);
+        const sc = clamp((4.8 - s.mag) * 7.2, 13, 36) * SKY_SCALE;
         sp.scale.set(sc, sc, 1);
         constellationsGroup.add(sp);
       }
@@ -1359,7 +1360,7 @@ window.CelestialRenderer = (function () {
 
   function initDomeScene(sunGlowTex, polarisGlowTex, starGlowTex) {
     domeScene = new THREE.Scene();
-    domeCamera = new THREE.PerspectiveCamera(44, 1, 0.05, 50);
+    domeCamera = new THREE.PerspectiveCamera(44, 1, 0.05, 100);
 
     // Local dome coords: +X = East, +Y = North (Polaris), +Z = Zenith
     const R = 1.0;
@@ -2265,13 +2266,27 @@ window.CelestialRenderer = (function () {
     );
     sunGroup.position.lerpVectors(sunSpace, sunSurf, sb);
     sunMesh.rotation.y = nowMs * 0.00014;
-    const sunScale = THREE.MathUtils.lerp(1.0, 0.29, sb);
+    const isEclipseSolarView = pose.presetId === 'eclipse_solar_sky' || solarCov > 0.01;
+    const wideFovBoost = (!isEclipseSolarView && sb > 0.5)
+      ? clamp((pose.fov - 62) / 70, 0, 1)
+      : 0;
+    const surfSunBase = isEclipseSolarView ? 0.29 : (0.36 + wideFovBoost * 0.14);
+    const sunScale = THREE.MathUtils.lerp(1.0, surfSunBase, sb);
     sunMesh.scale.setScalar(sunScale);
 
     // During Solar Eclipse totality on Earth surface, dim yellow glare & bloom pearly corona + diamond ring!
     const eclipseBloom = sb * smoothstep(0.68, 0.99, solarCov);
+    const horizonGlow = (!isEclipseSolarView && sb > 0.5)
+      ? (1 - smoothstep(0, 16, Math.abs(state.telemetry.sunAltDeg - 2)))
+      : 0;
     sunCorona.material.opacity = 1.0 - eclipseBloom * 0.78;
-    sunCorona.scale.set(A.SUN_RADIUS * 5.2 * sunScale, A.SUN_RADIUS * 5.2 * sunScale, 1);
+    if (horizonGlow > 0.05) {
+      sunCorona.material.color.setRGB(1.0, 1.0 - horizonGlow * 0.34, 1.0 - horizonGlow * 0.62);
+    } else {
+      sunCorona.material.color.setHex(0xffffff);
+    }
+    const coronaMult = 5.2 + wideFovBoost * 1.4 + horizonGlow * 1.6;
+    sunCorona.scale.set(A.SUN_RADIUS * coronaMult * sunScale, A.SUN_RADIUS * coronaMult * sunScale, 1);
 
     eclipseCoronaSprite.visible = eclipseBloom > 0.01;
     eclipseCoronaSprite.material.opacity = eclipseBloom * 0.98;
@@ -2301,7 +2316,7 @@ window.CelestialRenderer = (function () {
 
     // Polaris subtle pulse
     const pulse = 1 + Math.sin(nowMs * 0.0034) * 0.08;
-    polarisSprite.scale.set(74 * pulse, 74 * pulse, 1);
+    polarisSprite.scale.set(74 * SKY_SCALE * pulse, 74 * SKY_SCALE * pulse, 1);
 
     // Observer local basis quaternion: +X = East, +Y = Zenith, +Z = South (-Z = North)
     _vR.set(obs.east[0], obs.east[1], obs.east[2]);
@@ -2536,12 +2551,17 @@ window.CelestialRenderer = (function () {
     if (sb > 0.18) {
       const eclipseDarken = 1.0 - smoothstep(0.45, 1.0, solarCov) * 0.96;
       const dayFactor = clamp((sunAltDeg + 6) / 28, 0, 1) * eclipseDarken;
+      const twilightBand = (1 - smoothstep(0, 11, Math.abs(sunAltDeg - 1.5))) * eclipseDarken;
       if (options.xraySky) {
-        daySkyMat.opacity = dayFactor * 0.24 * sb;
-        daySkyMat.color.setHex(0x1b56a8);
+        daySkyMat.opacity = Math.max(dayFactor * 0.24, twilightBand * 0.22) * sb;
+        daySkyMat.color.setHex(twilightBand > 0.45 && sunAltDeg < 8 ? 0x6b3a4a : 0x1b56a8);
       } else {
-        daySkyMat.opacity = dayFactor * 0.86 * sb;
-        daySkyMat.color.setHex(sunAltDeg < 6 || solarCov > 0.7 ? 0x162447 : 0x2a7de1);
+        daySkyMat.opacity = Math.max(dayFactor * 0.86, twilightBand * 0.56) * sb;
+        daySkyMat.color.setHex(
+          solarCov > 0.7
+            ? 0x162447
+            : (twilightBand > 0.45 && sunAltDeg < 9 ? 0x8a4538 : (sunAltDeg < 6 ? 0x162447 : 0x2a7de1))
+        );
       }
     } else {
       daySkyMat.opacity = 0;
@@ -2940,6 +2960,38 @@ window.CelestialRenderer = (function () {
         if (sp && inVp(sp, vp, 24)) {
           const clampedY = Math.min(sp.y, sBot - 16);
           drawPillBadge(ctx, sp.x, clampedY, c.txt, 'rgba(8, 16, 36, 0.86)', c.bd, c.col, FONT_BOLD);
+        }
+      }
+
+      // Sunrise & Sunset Horizon Crossing Markers for Today's Sun Path
+      if (options.showSunPath && !isNP && !isSP && !hideEclipseOverlapLabels) {
+        const latR = state.latDeg * A.DEG;
+        const decR = state.telemetry.sunDeclDeg * A.DEG;
+        const cosL = Math.cos(latR);
+        const sinD = Math.sin(decR);
+        if (Math.abs(cosL) > 0.05) {
+          const zNorm = -sinD / cosL;
+          if (Math.abs(zNorm) < 0.995) {
+            const xNorm = Math.sqrt(Math.max(0, 1 - zNorm * zNorm));
+            const rSun = DOME_RADIUS * 0.96;
+            const rsPts = [
+              { local: [xNorm * rSun, 0.35, zNorm * rSun], txt: '🌅 일출', bg: 'rgba(54, 24, 6, 0.84)', bd: 'rgba(251, 191, 36, 0.72)', fg: '#fde68a' },
+              { local: [-xNorm * rSun, 0.35, zNorm * rSun], txt: '🌇 일몰', bg: 'rgba(46, 16, 46, 0.84)', bd: 'rgba(244, 114, 182, 0.70)', fg: '#fbcfe8' },
+            ];
+            for (let i = 0; i < rsPts.length; i++) {
+              const m = rsPts[i];
+              _vTmp1.set(m.local[0], m.local[1], m.local[2]);
+              surfaceDomeGroup.localToWorld(_vTmp1);
+              const sp = projectToOverlay(camera, vp, _vTmp1.x, _vTmp1.y, _vTmp1.z);
+              if (sp && inVp(sp, vp, 16) && sp.y >= sTop + 16 && sp.y <= sBot - 14) {
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 4.2, 0, A.TWO_PI);
+                ctx.fillStyle = m.fg;
+                ctx.fill();
+                drawPillBadge(ctx, sp.x, sp.y - 16, m.txt, m.bg, m.bd, m.fg, FONT_SUB);
+              }
+            }
+          }
         }
       }
     }

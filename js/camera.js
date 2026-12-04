@@ -50,8 +50,8 @@ window.CameraSystem = (function () {
     earth_sky: {
       id: 'earth_sky',
       isSurface: true,
-      nameKo: '지구 → 전천 광각 하늘',
-      dirBadge: '북극성 + 태양 경로 + 달 한눈에 보기 🌌',
+      nameKo: '지구 → 동·남·서 광각 하늘',
+      dirBadge: '동(일출) → 남(남중) → 서(일몰) 한눈에 보기 🌌',
     },
     polaris_earth: {
       id: 'polaris_earth',
@@ -234,6 +234,45 @@ window.CameraSystem = (function () {
     ]);
   }
 
+  const MIN_SURFACE_FOV = 2.0;
+  const MAX_SURFACE_FOV = 134;
+
+  const SURFACE_BASE_FOV = {
+    earth_polaris: 66,
+    earth_south: 92,
+    earth_east: 72,
+    earth_west: 72,
+    earth_sun: 66,
+    earth_moon: 50,
+    earth_sky: 112,
+    eclipse_solar_sky: 22,
+    eclipse_lunar_sky: 20,
+  };
+
+  const SPACE_ZOOM_BOUNDS = {
+    observer_dome:       { min: 0.18, max: 8.0 },
+    polaris_earth:       { min: 0.08, max: 5.0 },
+    south_pole_earth:    { min: 0.08, max: 4.6 },
+    sun_earth:           { min: 0.22, max: 12.0 },
+    space_north:         { min: 0.18, max: 14.0 },
+    space_south:         { min: 0.18, max: 13.0 },
+    space_elliptical_3d: { min: 0.18, max: 10.0 },
+    eclipse_space:       { min: 0.10, max: 7.5 },
+    moon_orbit_top:      { min: 0.10, max: 8.0 },
+  };
+
+  function getZoomBounds(presetId) {
+    const preset = PRESETS[presetId];
+    if (preset && preset.isSurface) {
+      const baseFov = SURFACE_BASE_FOV[presetId] || 66;
+      return {
+        min: baseFov / MAX_SURFACE_FOV,
+        max: baseFov / MIN_SURFACE_FOV,
+      };
+    }
+    return SPACE_ZOOM_BOUNDS[presetId] || { min: 0.15, max: 10.0 };
+  }
+
   function computePresetPose(presetId, state, opts) {
     const yaw = opts.yaw || 0;
     const pitch = opts.pitch || 0;
@@ -248,28 +287,24 @@ window.CameraSystem = (function () {
     if (preset.isSurface) {
       let baseAz = 0;   // 0=North, +PI/2=East, PI=South, -PI/2=West
       let baseAlt = 28 * A.DEG;
-      let baseFov = 66;
+      let baseFov = SURFACE_BASE_FOV[presetId] || 66;
 
       if (presetId === 'earth_polaris') {
         baseAz = 0;
         if (state.latDeg >= 70) baseAlt = Math.min(72, state.latDeg * 0.80) * A.DEG;
         else if (state.latDeg >= 0) baseAlt = Math.max(14, (state.latDeg - 4)) * A.DEG;
         else baseAlt = 14 * A.DEG;
-        baseFov = 66;
       } else if (presetId === 'earth_south') {
         baseAz = Math.PI;
         baseAlt = state.latDeg <= -60
           ? Math.min(70, Math.abs(state.latDeg) * 0.78) * A.DEG
-          : 28 * A.DEG;
-        baseFov = 72;
+          : 32 * A.DEG;
       } else if (presetId === 'earth_east') {
         baseAz = Math.PI * 0.5;
-        baseAlt = 24 * A.DEG;
-        baseFov = 68;
+        baseAlt = 22 * A.DEG;
       } else if (presetId === 'earth_west') {
         baseAz = -Math.PI * 0.5;
-        baseAlt = 24 * A.DEG;
-        baseFov = 68;
+        baseAlt = 22 * A.DEG;
       } else if (presetId === 'earth_sun' || presetId === 'eclipse_solar_sky') {
         const sDir = state.realSunDir;
         const sN = A.vDot(sDir, obs.north);
@@ -277,7 +312,6 @@ window.CameraSystem = (function () {
         const sZ = Math.max(-0.96, Math.min(0.96, A.vDot(sDir, obs.zenith)));
         baseAz = Math.atan2(sE, sN);
         baseAlt = Math.asin(sZ);
-        baseFov = presetId === 'eclipse_solar_sky' ? 22 : 64;
       } else if (presetId === 'earth_moon' || presetId === 'eclipse_lunar_sky') {
         const mDir = state.bodies.moon.dir;
         const mN = A.vDot(mDir, obs.north);
@@ -285,11 +319,9 @@ window.CameraSystem = (function () {
         const mZ = Math.max(-0.96, Math.min(0.96, A.vDot(mDir, obs.zenith)));
         baseAz = Math.atan2(mE, mN);
         baseAlt = Math.asin(mZ);
-        baseFov = presetId === 'eclipse_lunar_sky' ? 20 : 50;
       } else if (presetId === 'earth_sky') {
-        baseAz = 45 * A.DEG;
-        baseAlt = 30 * A.DEG;
-        baseFov = 82;
+        baseAz = Math.PI;
+        baseAlt = 34 * A.DEG;
       }
 
       const finalAz = baseAz - yaw;
@@ -303,7 +335,7 @@ window.CameraSystem = (function () {
       return {
         pos,
         basis,
-        fov: Math.max(6, Math.min(96, baseFov / zoom)),
+        fov: Math.max(MIN_SURFACE_FOV, Math.min(MAX_SURFACE_FOV, baseFov / zoom)),
         zoom,
         lookAz: finalAz,
         lookAlt: finalAlt,
@@ -395,17 +427,24 @@ window.CameraSystem = (function () {
       const worldUp = [0, 0, 1];
       const right = A.vNorm(A.vCross(sunToEarth, worldUp));
       const distToEarth = A.vLen(A.vSub(earthPos, sunPos));
-      const camDistFromEarth = Math.max(24, Math.min(distToEarth - 24, 56 / zoom));
+      const minDist = 11.5;
+      const maxDist = Math.max(24, distToEarth - 20);
+      const desiredDist = 56 / zoom;
+      const camDistFromEarth = Math.max(minDist, Math.min(maxDist, desiredDist));
+      // Smoothly continue zooming via FOV once camera distance reaches Earth surface or Sun edge
+      const fovRatio = desiredDist / camDistFromEarth;
+      const dynFov = Math.max(10, Math.min(98, 42 * fovRatio));
       const basePos = A.vSub(earthPos, A.vScale(sunToEarth, camDistFromEarth));
-      const sideOff = Math.sin(-yaw) * 26;
-      const upOff = Math.sin(pitch) * 24;
+      const offScale = Math.min(1.15, camDistFromEarth / 56);
+      const sideOff = Math.sin(-yaw) * 26 * offScale;
+      const upOff = Math.sin(pitch) * 24 * offScale;
       const pos = A.vAdd(
         A.vAdd(basePos, A.vScale(right, sideOff)),
-        A.vScale(worldUp, upOff + 3.0)
+        A.vScale(worldUp, upOff + 3.0 * offScale)
       );
       const basis = makeBasis(A.vSub(earthPos, pos), worldUp);
       return {
-        pos, basis, fov: 42, zoom, surfaceBlend: 0, isSurface: false, isDome: false,
+        pos, basis, fov: dynFov, zoom, surfaceBlend: 0, isSurface: false, isDome: false,
         focusPos: earthPos, focusName: 'sun_earth', presetId,
       };
     }
@@ -574,7 +613,9 @@ window.CameraSystem = (function () {
         const kZoom = 1 - Math.exp(-12 * dt);
         this.yaw += (this.targetYaw - this.yaw) * kRot;
         this.pitch += (this.targetPitch - this.pitch) * kRot;
-        this.zoom += (this.targetZoom - this.zoom) * kZoom;
+        const logCur = Math.log(Math.max(1e-4, this.zoom));
+        const logTgt = Math.log(Math.max(1e-4, this.targetZoom));
+        this.zoom = Math.exp(logCur + (logTgt - logCur) * kZoom);
       },
 
       evaluate(state, nowMs) {
@@ -657,6 +698,7 @@ window.CameraSystem = (function () {
 
   return {
     PRESETS,
+    getZoomBounds,
     makeBasis,
     smootherstep,
     createCameraController,
