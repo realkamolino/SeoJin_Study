@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>천체운동 3D 시뮬레이터 — WebGL 일주·연주·타원공전·달의 위상</title>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.137.5/build/three.min.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Hardware-Accelerated Three.js WebGL 3D Canvas -->
+  <canvas id="webglCanvas"></canvas>
+  <!-- Crisp 2D HUD/Label/Diagram Overlay Canvas -->
+  <canvas id="overlayCanvas"></canvas>
+
+  <!-- Subtle Divider (shown only in 2-panel educational comparison modes) -->
+  <div id="splitDivider" class="split-divider hidden"></div>
+
+  <!-- Smooth Camera Flying Toast -->
+  <div id="camToast" class="cam-toast">시점 이동 중...</div>
+
+  <!-- Top Navigation: 5 Purpose-Built Learning Modes -->
+  <header class="top-bar glass">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>천체운동 3D 시뮬레이터</h1>
+        <p class="subtitle">WebGL 3D 천구 · 케플러 타원공전 · 시점 무빙</p>
+      </div>
+    </div>
+
+    <nav class="mission-tabs" role="tablist" aria-label="학습 주제 선택">
+      <button class="mission-btn active" data-mission="diurnal_annual">① 일주·연주운동</button>
+      <button class="mission-btn" data-mission="viewpoint_dir">② 시점별 무빙·방향</button>
+      <button class="mission-btn" data-mission="elliptical_seasons">③ 타원공전·사계절</button>
+      <button class="mission-btn" data-mission="moon_phases">④ 달의 위상·위치</button>
+      <button class="mission-btn" data-mission="polaris_east_west">⑤ 북극성과 동→서 태양</button>
+      <button class="mission-btn" data-mission="eclipses">⑥ 일식·월식</button>
+    </nav>
+
+    <div class="top-actions">
+      <button id="btnClearTrails" class="icon-btn" title="누적된 별·태양·달 궤적 지우기 (C)">궤적 지우기</button>
+      <button id="btnResetCam" class="icon-btn" title="카메라 시점 초기화 (R)">↺ 시점초기화</button>
+      <button id="btnToggleUI" class="icon-btn" title="하단 패널 접기/펼치기 (H)">패널 접기</button>
+    </div>
+  </header>
+
+  <!-- Contextual Sub-Toolbar (Automatically tailored to the active mission) -->
+  <div id="subToolbar" class="sub-toolbar glass"></div>
+
+  <!-- Minimal Panel Labels (shown in 2-panel comparison modes only) -->
+  <div id="panelLabel0" class="panel-label hidden"></div>
+  <div id="panelLabel1" class="panel-label hidden"></div>
+
+  <!-- Bottom HUD & Smooth Control Dock -->
+  <div class="bottom-stack">
+    <aside class="telemetry-card glass">
+      <div class="tele-grid">
+        <div class="tele-item">
+          <span class="tele-label">날짜 · 계절</span>
+          <strong id="hudDate">3월 21일 (춘분) · 봄</strong>
+        </div>
+        <div class="tele-item">
+          <span class="tele-label">지방시 · 관측점</span>
+          <strong id="hudTime">22:00 · 서울 (37.5°N)</strong>
+        </div>
+        <div class="tele-item">
+          <span class="tele-label">태양 거리 · 공전속도</span>
+          <strong id="hudOrbit">1.49억 km · 29.9 km/s</strong>
+        </div>
+        <div class="tele-item">
+          <span class="tele-label">태양 고도 · 낮 길이</span>
+          <strong id="hudSun">고도 -18.2° · 남중 52.5°</strong>
+        </div>
+        <div class="tele-item">
+          <span class="tele-label">달의 위상</span>
+          <strong id="hudMoon">상현달 (50%)</strong>
+        </div>
+      </div>
+      <div id="insightText" class="insight-banner"></div>
+    </aside>
+
+    <section class="control-dock glass">
+      <div class="dock-row">
+        <div class="playback-group">
+          <button id="btnPlayPause" class="play-btn" title="재생 / 일시정지 (Space)">⏸ 일시정지</button>
+          <button id="btnReverse" class="dir-btn" title="시간 방향 전환">▶ 정방향</button>
+        </div>
+
+        <div class="sliders-group">
+          <div id="wrapSliderSpeed" class="slider-item slider-speed">
+            <label for="sliderSpeed">재생 속도 <span id="valSpeed">1.0×</span></label>
+            <input id="sliderSpeed" type="range" min="0.1" max="5.0" step="0.1" value="1.0" />
+          </div>
+
+          <div id="wrapSliderRotSpeed" class="slider-item slider-speed">
+            <label for="sliderRotSpeed">자전 속도 <span id="valRotSpeed">2.0시간/초</span></label>
+            <input id="sliderRotSpeed" type="range" min="0.1" max="20" step="0.1" value="2.0" />
+          </div>
+
+          <div id="wrapSliderRevSpeed" class="slider-item slider-speed hidden">
+            <label for="sliderRevSpeed">공전 속도 <span id="valRevSpeed">15일/초</span></label>
+            <input id="sliderRevSpeed" type="range" min="1" max="120" step="1" value="15" />
+          </div>
+
+          <div id="wrapSliderDay" class="slider-item">
+            <label for="sliderDay">날짜 (공전) <span id="valDay">3월 21일</span></label>
+            <input id="sliderDay" type="range" min="0" max="364.9" step="0.1" value="79.5" />
+          </div>
+
+          <div id="wrapSliderHour" class="slider-item">
+            <label for="sliderHour">시각 (자전) <span id="valHour">22:00</span></label>
+            <input id="sliderHour" type="range" min="0" max="23.95" step="0.02" value="22" />
+          </div>
+
+          <div id="wrapSliderMoon" class="slider-item hidden">
+            <label for="sliderMoon">달 공전 위치 <span id="valMoon">90° (상현달)</span></label>
+            <input id="sliderMoon" type="range" min="0" max="360" step="0.05" value="90" />
+          </div>
+        </div>
+
+        <div class="toggles-group">
+          <button class="toggle-chip active" data-opt="showMoon" title="달과 달의 움직임(궤도·궤적) 보이기/숨기기">달 표시</button>
+          <button class="toggle-chip active" data-opt="showConstellations">별자리</button>
+          <button class="toggle-chip active" data-opt="showTrails">실시간 궤적</button>
+          <button class="toggle-chip active" data-opt="showSunPath">계절 태양경로</button>
+          <button class="toggle-chip active" data-opt="showGuides">천구 격자</button>
+          <button class="toggle-chip active" data-opt="xraySky" title="켜면 낮에도 별과 북극성을 투시해 볼 수 있습니다">낮별 투시</button>
+        </div>
+      </div>
+
+      <!-- Row 2: Movable Earth Observer Location (Seoul / North / Equator / South + Lat/Lon Sliders) -->
+      <div id="observerDockRow" class="dock-row dock-row-obs">
+        <div class="obs-presets">
+          <span class="sub-label">관측 위치:</span>
+          <button class="obs-btn active" data-obs="seoul">서울 (37.5°N)</button>
+          <button class="obs-btn" data-obs="north">북극점 (90°N)</button>
+          <button class="obs-btn" data-obs="equator">적도 (0°)</button>
+          <button class="obs-btn" data-obs="south">남극점 (90°S)</button>
+        </div>
+        <div class="obs-sliders">
+          <div class="slider-item">
+            <label for="sliderLat">위도 이동 <span id="valLat">37.5°N</span></label>
+            <input id="sliderLat" type="range" min="-90" max="90" step="0.5" value="37.5" />
+          </div>
+          <div class="slider-item">
+            <label for="sliderLon">경도 이동 <span id="valLon">127°E</span></label>
+            <input id="sliderLon" type="range" min="-180" max="180" step="1" value="127" />
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="js/catalog.js"></script>
+  <script src="js/astronomy.js"></script>
+  <script src="js/camera.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
